@@ -7,6 +7,9 @@ import { CheckinError } from "../util/errors.js";
 export const JIRA_AUTH_TYPES = ["api-token", "scoped-api-token", "service-account-token"] as const;
 export type JiraAuthType = (typeof JIRA_AUTH_TYPES)[number];
 
+/** Extra commit-message instructions, wherever they come from, cannot be longer than this. */
+export const MAX_INSTRUCTIONS_CHARS = 8_000;
+
 /** Non-secret Jira settings. The token itself is never stored here. */
 export interface JiraConfig {
   authType: JiraAuthType;
@@ -26,6 +29,11 @@ export interface StoredConfig {
   ollamaHost?: string;
   maxDiffBytes?: number;
   timeoutMs?: number;
+  /**
+   * Extra commit-message instructions. Appended to the built-in rules; a repository
+   * `.checkin/instructions` file and CHECKIN_INSTRUCTIONS(_FILE) override this.
+   */
+  instructions?: string;
   jira?: JiraConfig;
 }
 
@@ -56,6 +64,19 @@ function optionalString(rec: Record<string, unknown>, key: string, where: string
   return v;
 }
 
+function optionalInstructions(rec: Record<string, unknown>): string | undefined {
+  const v = rec.instructions;
+  if (v === undefined) return undefined;
+  if (typeof v !== "string") throw new Error('"instructions" must be a string');
+  const text = v.replace(/\r\n?/g, "\n").trim();
+  if (text === "") throw new Error('"instructions" must be a non-empty string');
+  if (text.includes("\0")) throw new Error('"instructions" must be plain text');
+  if (text.length > MAX_INSTRUCTIONS_CHARS) {
+    throw new Error(`"instructions" is ${text.length} characters; the limit is ${MAX_INSTRUCTIONS_CHARS}`);
+  }
+  return text;
+}
+
 function optionalPositiveInt(rec: Record<string, unknown>, key: string): number | undefined {
   const v = rec[key];
   if (v === undefined) return undefined;
@@ -82,6 +103,8 @@ export function validateConfig(data: unknown): StoredConfig {
   if (maxDiffBytes !== undefined) config.maxDiffBytes = maxDiffBytes;
   const timeoutMs = optionalPositiveInt(data, "timeoutMs");
   if (timeoutMs !== undefined) config.timeoutMs = timeoutMs;
+  const instructions = optionalInstructions(data);
+  if (instructions !== undefined) config.instructions = instructions;
 
   if (data.jira !== undefined) {
     if (!isRecord(data.jira)) throw new Error('"jira" must be an object');

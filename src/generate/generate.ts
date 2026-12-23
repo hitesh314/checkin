@@ -33,6 +33,8 @@ export interface GenerateOptions {
   provider: AiProvider;
   maxDiffBytes: number;
   maxOutputTokens: number;
+  /** Extra instructions appended to the built-in system prompt. */
+  instructions?: string;
 }
 
 export interface GeneratedMessage extends CommitMessageParts {
@@ -50,7 +52,7 @@ export async function generateCommitMessage(input: GenerateInput, options: Gener
 
   let feedback: string | undefined;
   for (let attempt = 1; ; attempt++) {
-    const prompt = buildPrompt(input, feedback);
+    const prompt = buildPrompt(input, feedback, options.instructions);
     const raw = await options.provider.generate({
       system: prompt.system,
       user: prompt.user,

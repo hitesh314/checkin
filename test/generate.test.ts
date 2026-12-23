@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_MAX_OUTPUT_TOKENS, generateCommitMessage, InputTooLargeError, type GenerateInput } from "../src/generate/generate.js";
 import { composeCommitMessage, InvalidModelOutputError, parseModelOutput } from "../src/generate/validate.js";
 import type { StagedFile } from "../src/git/changes.js";
-import { buildPrompt, SYSTEM_PROMPT } from "../src/prompt/build.js";
+import { buildPrompt, SYSTEM_PROMPT, systemPrompt } from "../src/prompt/build.js";
 import { FakeProvider, reply } from "./helpers/fakes.js";
 
 const FILE: StagedFile = { path: "src/a.ts", status: "M", binary: false, submodule: false, additions: 3, deletions: 1 };
@@ -86,6 +86,7 @@ describe("generateCommitMessage", () => {
     expect(provider.requests).toHaveLength(1);
     expect(provider.requests[0]!.maxOutputTokens).toBe(DEFAULT_MAX_OUTPUT_TOKENS);
     expect(provider.requests[0]!.schema).toMatchObject({ required: ["subject", "body"] });
+    expect(provider.requests[0]!.system).toBe(SYSTEM_PROMPT);
   });
 
   it("does not show the ticket id to the model for it to repeat", async () => {
@@ -101,6 +102,17 @@ describe("generateCommitMessage", () => {
     expect(provider.requests).toHaveLength(2);
     expect(provider.requests[1]!.user).toContain("previous reply was rejected: the reply was not valid JSON");
     expect(provider.requests[1]!.user).not.toContain("garbage");
+  });
+
+  it("sends configured instructions on every attempt, and only in the system prompt", async () => {
+    const provider = new FakeProvider("garbage", reply("fix: handle empty input"));
+    await generateCommitMessage(input(), { ...options(provider), instructions: "Mention the parser." });
+    expect(provider.requests).toHaveLength(2);
+    for (const request of provider.requests) {
+      expect(request.system).toContain("Mention the parser.");
+      expect(request.system).toContain("Conventional Commits");
+      expect(request.user).not.toContain("Mention the parser.");
+    }
   });
 
   it("gives up after the bounded number of attempts", async () => {
@@ -187,5 +199,15 @@ describe("prompt construction", () => {
   it("includes the corrective feedback only when given", () => {
     expect(buildPrompt(input()).user).not.toContain("previous reply was rejected");
     expect(buildPrompt(input(), "the reply was not valid JSON").user).toContain("previous reply was rejected: the reply was not valid JSON");
+  });
+
+  it("appends configured instructions after the built-in rules and keeps them out of the untrusted blocks", () => {
+    expect(systemPrompt(undefined)).toBe(SYSTEM_PROMPT);
+    expect(systemPrompt("  \n")).toBe(SYSTEM_PROMPT);
+    const prompt = buildPrompt(input(), undefined, "Always use the scope parser.\r\n");
+    expect(prompt.system.startsWith(SYSTEM_PROMPT)).toBe(true);
+    expect(prompt.system).toContain("Additional instructions configured for this run");
+    expect(prompt.system).toContain("Always use the scope parser.");
+    expect(prompt.user).not.toContain("Always use the scope parser.");
   });
 });

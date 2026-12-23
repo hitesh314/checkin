@@ -1,9 +1,9 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Choice, Prompter } from "../src/commands/prompter.js";
 import { runSetup, type SetupDeps } from "../src/commands/setup.js";
-import { loadConfig } from "../src/config/config.js";
+import { loadConfig, saveConfig } from "../src/config/config.js";
 import { createMemoryStore, type SecretStore } from "../src/credentials/store.js";
 import { CheckinError } from "../src/util/errors.js";
 import { createBufferIo } from "../src/util/io.js";
@@ -70,7 +70,7 @@ function makeDeps(answers: Answer[], options: { store?: SecretStore; env?: Recor
 describe("checkin setup", () => {
   it("stores the API key in the credential store (masked prompt) and keeps it out of config.json", async () => {
     // provider, model, key, test connection?, jira
-    const t = makeDeps(["openai", "gpt-6-luna", OPENAI_KEY, true, "skip"]);
+    const t = makeDeps(["openai", "gpt-6-luna", OPENAI_KEY, true, "skip", "skip"]);
 
     await runSetup(t.deps);
 
@@ -89,13 +89,13 @@ describe("checkin setup", () => {
   });
 
   it("lets you type a model that is not in the suggestions", async () => {
-    const t = makeDeps(["anthropic", "__other__", "claude-future-9", OPENAI_KEY, false, "skip"]);
+    const t = makeDeps(["anthropic", "__other__", "claude-future-9", OPENAI_KEY, false, "skip", "skip"]);
     await runSetup(t.deps);
     expect((await loadConfig(t.deps.configLocation)).model).toBe("claude-future-9");
   });
 
   it("does not write secrets anywhere when the credential store is unavailable, and says so", async () => {
-    const t = makeDeps(["openai", "gpt-6-luna", false, "skip"], { store: createMemoryStore({}, false) });
+    const t = makeDeps(["openai", "gpt-6-luna", false, "skip", "skip"], { store: createMemoryStore({}, false) });
 
     await runSetup(t.deps);
 
@@ -107,7 +107,7 @@ describe("checkin setup", () => {
   });
 
   it("does not ask for a key when one is already provided by the environment", async () => {
-    const t = makeDeps(["openai", "gpt-6-luna", false, "skip"], { env: { OPENAI_API_KEY: OPENAI_KEY } });
+    const t = makeDeps(["openai", "gpt-6-luna", false, "skip", "skip"], { env: { OPENAI_API_KEY: OPENAI_KEY } });
     await runSetup(t.deps);
     expect(t.prompter.asked.some((a) => a.kind === "password")).toBe(false);
     expect((t.store as ReturnType<typeof createMemoryStore>).data.size).toBe(0);
@@ -115,14 +115,14 @@ describe("checkin setup", () => {
 
   it("keeps an existing stored key when asked to", async () => {
     const store = createMemoryStore({ "openai-api-key": OPENAI_KEY });
-    const t = makeDeps(["openai", "gpt-6-luna", true, false, "skip"], { store });
+    const t = makeDeps(["openai", "gpt-6-luna", true, false, "skip", "skip"], { store });
     await runSetup(t.deps);
     expect(store.data.get("openai-api-key")).toBe(OPENAI_KEY);
     expect(t.prompter.asked.some((a) => a.kind === "password")).toBe(false);
   });
 
   it("offers installed Ollama models and needs no key", async () => {
-    const t = makeDeps(["ollama", "http://127.0.0.1:11434", "qwen3:8b", true, "skip"]);
+    const t = makeDeps(["ollama", "http://127.0.0.1:11434", "qwen3:8b", true, "skip", "skip"]);
     await runSetup(t.deps);
     expect(await loadConfig(t.deps.configLocation)).toEqual({ version: 1, provider: "ollama", model: "qwen3:8b", ollamaHost: "http://127.0.0.1:11434" });
     expect(t.prompter.asked.some((a) => a.kind === "password")).toBe(false);
@@ -130,14 +130,14 @@ describe("checkin setup", () => {
   });
 
   it("falls back to typing a model name when Ollama cannot be reached", async () => {
-    const t = makeDeps(["ollama", "http://127.0.0.1:11434", "my-model", false, "skip"], { fetch: mockFetch(new TypeError("fetch failed")).fetch });
+    const t = makeDeps(["ollama", "http://127.0.0.1:11434", "my-model", false, "skip", "skip"], { fetch: mockFetch(new TypeError("fetch failed")).fetch });
     await runSetup(t.deps);
     expect((await loadConfig(t.deps.configLocation)).model).toBe("my-model");
     expect(t.prompter.notes.join("\n")).toMatch(/Could not list models/);
   });
 
   it("saves settings even when the connection test fails, and reports the failure", async () => {
-    const t = makeDeps(["openai", "gpt-6-luna", OPENAI_KEY, true, "skip"], { fetch: mockFetch(jsonResponse({ error: { message: `bad key ${OPENAI_KEY}` } }, 401)).fetch });
+    const t = makeDeps(["openai", "gpt-6-luna", OPENAI_KEY, true, "skip", "skip"], { fetch: mockFetch(jsonResponse({ error: { message: `bad key ${OPENAI_KEY}` } }, 401)).fetch });
     await runSetup(t.deps);
     const notes = t.prompter.notes.join("\n");
     expect(notes).toMatch(/connection test failed/);
@@ -152,10 +152,34 @@ describe("checkin setup", () => {
     expect(readdirSync(t.dir)).toEqual([]);
   });
 
+  it("saves typed instructions and can clear them later", async () => {
+    const t = makeDeps(["openai", "gpt-6-luna", false, "skip", "write", "Prefer scopes from the top-level directory."], { env: { OPENAI_API_KEY: OPENAI_KEY } });
+    await runSetup(t.deps);
+    expect((await loadConfig(t.deps.configLocation)).instructions).toBe("Prefer scopes from the top-level directory.");
+    expect(t.prompter.notes.join("\n")).toContain("Instructions: saved");
+
+    const again = makeDeps(["openai", "gpt-6-luna", false, "skip", "clear"], { env: { OPENAI_API_KEY: OPENAI_KEY } });
+    await saveConfig(again.deps.configLocation, { version: 1, provider: "openai", model: "gpt-6-luna", instructions: "Prefer scopes from the top-level directory." });
+    await runSetup(again.deps);
+    expect((await loadConfig(again.deps.configLocation)).instructions).toBeUndefined();
+  });
+
+  it("copies instructions from a file, and saves nothing when that file is missing", async () => {
+    const file = join(makeTempDir(), "instructions.txt");
+    writeFileSync(file, "Explain why in the body.\n");
+    const t = makeDeps(["openai", "gpt-6-luna", false, "skip", "file", file], { env: { OPENAI_API_KEY: OPENAI_KEY } });
+    await runSetup(t.deps);
+    expect((await loadConfig(t.deps.configLocation)).instructions).toBe("Explain why in the body.");
+
+    const missing = makeDeps(["openai", "gpt-6-luna", false, "skip", "file", join(t.dir, "nope.txt")], { env: { OPENAI_API_KEY: OPENAI_KEY } });
+    await expect(runSetup(missing.deps)).rejects.toThrow(/not found/);
+    expect(readdirSync(missing.dir)).toEqual([]);
+  });
+
   describe("Jira", () => {
     it("configures a classic API token: token to the credential store, only non-secrets to config.json", async () => {
       // provider flow (no key stored: env), then jira
-      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "api-token", "acme.atlassian.net", "dev@acme.com", JIRA_TOKEN, true], { env: { OPENAI_API_KEY: OPENAI_KEY } });
+      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "api-token", "acme.atlassian.net", "dev@acme.com", JIRA_TOKEN, true, "skip"], { env: { OPENAI_API_KEY: OPENAI_KEY } });
 
       await runSetup(t.deps);
 
@@ -170,13 +194,13 @@ describe("checkin setup", () => {
     });
 
     it("discovers and stores the cloud id for scoped tokens", async () => {
-      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "scoped-api-token", "https://acme.atlassian.net", "dev@acme.com", JIRA_TOKEN, false], { env: { OPENAI_API_KEY: OPENAI_KEY } });
+      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "scoped-api-token", "https://acme.atlassian.net", "dev@acme.com", JIRA_TOKEN, false, "skip"], { env: { OPENAI_API_KEY: OPENAI_KEY } });
       await runSetup(t.deps);
       expect((await loadConfig(t.deps.configLocation)).jira).toEqual({ authType: "scoped-api-token", siteUrl: "https://acme.atlassian.net", email: "dev@acme.com", cloudId: "cloud-1" });
     });
 
     it("needs no email for a service-account token", async () => {
-      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "service-account-token", "acme.atlassian.net", JIRA_TOKEN, false], { env: { OPENAI_API_KEY: OPENAI_KEY } });
+      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "service-account-token", "acme.atlassian.net", JIRA_TOKEN, false, "skip"], { env: { OPENAI_API_KEY: OPENAI_KEY } });
       await runSetup(t.deps);
       const jira = (await loadConfig(t.deps.configLocation)).jira!;
       expect(jira.authType).toBe("service-account-token");
@@ -185,7 +209,7 @@ describe("checkin setup", () => {
 
     it("can disable Jira and removes the stored token", async () => {
       const store = createMemoryStore({ "jira-api-token": JIRA_TOKEN });
-      const t = makeDeps(["openai", "gpt-6-luna", false, "disable"], { store, env: { OPENAI_API_KEY: OPENAI_KEY } });
+      const t = makeDeps(["openai", "gpt-6-luna", false, "disable", "skip"], { store, env: { OPENAI_API_KEY: OPENAI_KEY } });
       (await import("node:fs")).mkdirSync(t.dir, { recursive: true });
       const { saveConfig } = await import("../src/config/config.js");
       await saveConfig(t.deps.configLocation, { version: 1, provider: "openai", jira: { authType: "api-token", siteUrl: "https://acme.atlassian.net", email: "a@b.c" } });
@@ -197,7 +221,7 @@ describe("checkin setup", () => {
     });
 
     it("does not store a Jira token when the credential store is unavailable", async () => {
-      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "api-token", "acme.atlassian.net", "dev@acme.com"], { store: createMemoryStore({}, false), env: { OPENAI_API_KEY: OPENAI_KEY } });
+      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "api-token", "acme.atlassian.net", "dev@acme.com", "skip"], { store: createMemoryStore({}, false), env: { OPENAI_API_KEY: OPENAI_KEY } });
       await runSetup(t.deps);
       expect(t.prompter.asked.some((a) => a.message.includes("Jira API token"))).toBe(false);
       expect(t.prompter.notes.join("\n")).toContain("CHECKIN_JIRA_API_TOKEN");
@@ -205,7 +229,7 @@ describe("checkin setup", () => {
     });
 
     it("accepts a token with limited scope (403 on /myself) without alarm", async () => {
-      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "api-token", "acme.atlassian.net", "dev@acme.com", JIRA_TOKEN, true], {
+      const t = makeDeps(["openai", "gpt-6-luna", false, "configure", "api-token", "acme.atlassian.net", "dev@acme.com", JIRA_TOKEN, true, "skip"], {
         env: { OPENAI_API_KEY: OPENAI_KEY },
         fetch: mockFetch(jsonResponse({}, 403)).fetch,
       });

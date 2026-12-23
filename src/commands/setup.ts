@@ -2,8 +2,8 @@ import { MODEL_SUGGESTIONS, API_KEY_ENV, createProvider } from "../ai/registry.j
 import { listOllamaModels } from "../ai/ollama.js";
 import { PROVIDER_IDS, type ProviderId } from "../ai/types.js";
 import { PROVIDER_LABELS } from "../ai/base.js";
-import { JIRA_AUTH_TYPES, loadConfig, saveConfig, type ConfigLocation, type JiraAuthType, type JiraConfig, type StoredConfig } from "../config/config.js";
-import { normalizeOllamaHost, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS, type ResolvedJira } from "../config/settings.js";
+import { JIRA_AUTH_TYPES, loadConfig, MAX_INSTRUCTIONS_CHARS, saveConfig, type ConfigLocation, type JiraAuthType, type JiraConfig, type StoredConfig } from "../config/config.js";
+import { loadInstructionsFile, normalizeOllamaHost, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS, type ResolvedJira } from "../config/settings.js";
 import { accounts, type SecretStore } from "../credentials/store.js";
 import { JiraClient, JiraError } from "../jira/client.js";
 import { normalizeSiteUrl } from "../jira/url.js";
@@ -158,6 +158,11 @@ export async function runSetup(deps: SetupDeps): Promise<void> {
     if (token !== undefined) pending.push({ account: accounts.jiraToken, value: token });
   }
 
+  // ── Commit instructions (optional) ─────────────────────────────────────────
+  const instructions = await configureInstructions(ui, existing.instructions);
+  if (instructions === undefined) delete config.instructions;
+  else config.instructions = instructions;
+
   // ── Persist ───────────────────────────────────────────────────────────────
   for (const secret of pending) await deps.secrets.set(secret.account, secret.value);
   for (const account of removals) await deps.secrets.delete(account);
@@ -167,8 +172,49 @@ export async function runSetup(deps: SetupDeps): Promise<void> {
     `Saved settings to ${deps.configLocation.file}`,
     `Provider: ${PROVIDER_LABELS[provider]}, model: ${config.model}`,
     config.jira ? `Jira: ${config.jira.siteUrl} (${JIRA_AUTH_LABELS[config.jira.authType].label})` : "Jira: off",
+    config.instructions
+      ? `Instructions: saved ${config.instructions.length} characters to config.json`
+      : "Instructions: none saved",
   ];
   ui.outro(lines.join("\n"));
+}
+
+async function configureInstructions(ui: Prompter, existing: string | undefined): Promise<string | undefined> {
+  const action = await ui.select<string>(
+    "Extra instructions for commit messages?",
+    existing !== undefined
+      ? [
+          { value: "keep", label: "Keep the saved instructions", hint: `${existing.length} characters` },
+          { value: "write", label: "Replace them" },
+          { value: "file", label: "Replace them from a file", hint: "for more than one line" },
+          { value: "clear", label: "Remove them" },
+        ]
+      : [
+          { value: "skip", label: "No, use the built-in rules only" },
+          { value: "write", label: "Yes, type instructions" },
+          { value: "file", label: "Yes, read them from a file", hint: "for more than one line" },
+        ],
+    existing !== undefined ? "keep" : "skip",
+  );
+  if (action === "keep") return existing;
+  if (action === "skip" || action === "clear") return undefined;
+  if (action === "write") {
+    return ui.text("Extra instructions", {
+      ...(existing !== undefined ? { initial: existing } : {}),
+      placeholder: "Prefer scopes from the top-level directory. Explain why in the body.",
+      validate: (v) => {
+        const text = v.trim();
+        if (text === "") return "Instructions cannot be empty";
+        if (text.length > MAX_INSTRUCTIONS_CHARS) return `Keep instructions under ${MAX_INSTRUCTIONS_CHARS} characters`;
+        return undefined;
+      },
+    });
+  }
+  const path = await ui.text("Path to a text file of instructions", {
+    placeholder: ".checkin/instructions",
+    validate: nonEmpty("A path"),
+  });
+  return loadInstructionsFile(path, process.cwd());
 }
 
 async function pickModel(

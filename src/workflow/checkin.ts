@@ -1,7 +1,7 @@
 import { createProvider } from "../ai/registry.js";
 import type { AiProvider, ProviderOptions } from "../ai/types.js";
 import { loadConfig, type ConfigLocation } from "../config/config.js";
-import { resolveJira, resolveLimits, resolveProvider } from "../config/settings.js";
+import { resolveInstructions, resolveJira, resolveLimits, resolveProvider } from "../config/settings.js";
 import type { SecretStore } from "../credentials/store.js";
 import { generateCommitMessage, DEFAULT_MAX_OUTPUT_TOKENS, InputTooLargeError, type GeneratedMessage } from "../generate/generate.js";
 import { readStagedDiff, readStagedSummary, stageAll, type StagedFile } from "../git/changes.js";
@@ -84,6 +84,7 @@ export async function runCheckin(options: CheckinOptions, deps: CheckinDeps): Pr
   // 2. Resolve configuration and credentials before staging, so a config problem never leaves a mutated index.
   const config = await loadConfig(deps.configLocation);
   const limits = resolveLimits(config, deps.env);
+  const instructions = await resolveInstructions(config, deps.env, { cwd: deps.cwd, repoRoot: root });
   const resolved = await resolveProvider(config, deps.env, deps.secrets);
   const jiraSettings = await resolveJira(config, deps.env, deps.secrets);
   if (resolved.apiKey) io.addSecrets(resolved.apiKey);
@@ -158,6 +159,7 @@ export async function runCheckin(options: CheckinOptions, deps: CheckinDeps): Pr
     }
 
     // 6. Generate.
+    if (instructions) io.out(`Using extra commit instructions from ${instructions.source}.`);
     io.out(`Generating commit message with ${provider.id}/${provider.model} for ${summarise(files, diff.bytes)}…`);
     const generated: GeneratedMessage = await generateCommitMessage(
       {
@@ -167,7 +169,12 @@ export async function runCheckin(options: CheckinOptions, deps: CheckinDeps): Pr
         ...(jira ? { jira } : {}),
         ...(ticket ? { ticketId: ticket.key } : {}),
       },
-      { provider, maxDiffBytes: limits.maxDiffBytes, maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS },
+      {
+        provider,
+        maxDiffBytes: limits.maxDiffBytes,
+        maxOutputTokens: DEFAULT_MAX_OUTPUT_TOKENS,
+        ...(instructions ? { instructions: instructions.text } : {}),
+      },
     );
     io.out("Commit message:");
     io.out(indent(generated.message));

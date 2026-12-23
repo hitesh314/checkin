@@ -66,13 +66,21 @@ Examples:
   checkin --ticket PROJ-123     add Jira context and a "Refs: PROJ-123" footer
   checkin --staged              commit only what is already staged
   checkin --preview --staged    show the message for the current index; change nothing
-  checkin setup                 choose provider, model, credentials, Jira
+  checkin setup                 choose provider, model, credentials, Jira, instructions
   checkin doctor                check configuration and connectivity
+
+Extra instructions:
+  Built-in Conventional Commit rules always apply. Add wording or team conventions
+  with \`checkin setup\`, in config.json ("instructions"), in <repo>/.checkin/instructions,
+  or with CHECKIN_INSTRUCTIONS / CHECKIN_INSTRUCTIONS_FILE. Environment variables
+  override a repository file, which overrides saved settings. The reply is still
+  validated: subject form, length, and the ban on trailers and CI-skip directives.
 
 Environment:
   CHECKIN_PROVIDER, CHECKIN_MODEL, OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY,
   OLLAMA_HOST, CHECKIN_JIRA_SITE_URL / _EMAIL / _API_TOKEN / _AUTH_TYPE / _CLOUD_ID,
   CHECKIN_MAX_DIFF_BYTES, CHECKIN_TIMEOUT_MS, CHECKIN_CONFIG_DIR,
+  CHECKIN_INSTRUCTIONS, CHECKIN_INSTRUCTIONS_FILE,
   CHECKIN_SECRET_SCAN (auto | required | off), CHECKIN_GITLEAKS_PATH.
   Environment variables override saved settings and stored credentials.
 `;
@@ -120,7 +128,7 @@ export async function run(argv: string[], deps: CliDeps): Promise<number> {
 
   program
     .command("setup")
-    .description("configure provider, model, credentials, and optional Jira")
+    .description("configure provider, model, credentials, optional Jira, and commit instructions")
     .action(async () => {
       rejectWorkflowFlags("setup");
       if (!deps.interactive) {

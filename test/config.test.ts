@@ -1,8 +1,8 @@
-import { readdirSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { configLocation, loadConfig, saveConfig, validateConfig } from "../src/config/config.js";
-import { findApiKey, normalizeOllamaHost, resolveJira, resolveLimits, resolveProvider } from "../src/config/settings.js";
+import { configLocation, loadConfig, MAX_INSTRUCTIONS_CHARS, saveConfig, validateConfig } from "../src/config/config.js";
+import { findApiKey, loadInstructionsFile, normalizeOllamaHost, resolveInstructions, resolveJira, resolveLimits, resolveProvider } from "../src/config/settings.js";
 import { createMemoryStore } from "../src/credentials/store.js";
 import { CheckinError } from "../src/util/errors.js";
 import { rejection } from "./helpers/fakes.js";
@@ -45,6 +45,8 @@ describe("config file", () => {
     ["bad limit", '{"maxDiffBytes":-5}'],
     ["jira without site", '{"jira":{"authType":"api-token"}}'],
     ["jira bad auth", '{"jira":{"siteUrl":"https://a.atlassian.net","authType":"password"}}'],
+    ["instructions not a string", '{"instructions":5}'],
+    ["empty instructions", '{"instructions":"  "}'],
     ["invalid JSON", "{nope"],
   ])("rejects an invalid config (%s) with a pointer to the file", async (_name, text) => {
     const dir = makeTempDir();
@@ -58,6 +60,14 @@ describe("config file", () => {
 
   it("validateConfig ignores unknown keys instead of persisting them", () => {
     expect(validateConfig({ provider: "openai", apiKey: "sk-should-not-survive" })).toEqual({ version: 1, provider: "openai" });
+  });
+
+  it("stores trimmed instructions and rejects text over the limit", () => {
+    expect(validateConfig({ instructions: "  Prefer scope api.\r\nExplain why.\n" })).toEqual({
+      version: 1,
+      instructions: "Prefer scope api.\nExplain why.",
+    });
+    expect(() => validateConfig({ instructions: "x".repeat(MAX_INSTRUCTIONS_CHARS + 1) })).toThrow(/limit is 8000/);
   });
 });
 
@@ -123,6 +133,65 @@ describe("provider and credential resolution", () => {
     expect(resolveLimits({ version: 1, maxDiffBytes: 5 }, { CHECKIN_MAX_DIFF_BYTES: "9" }).maxDiffBytes).toBe(9);
     expect(() => resolveLimits({ version: 1 }, { CHECKIN_MAX_DIFF_BYTES: "lots" })).toThrow(/positive integer/);
     expect(() => resolveLimits({ version: 1 }, { CHECKIN_TIMEOUT_MS: "-1" })).toThrow(/positive integer/);
+  });
+});
+
+describe("commit instructions", () => {
+  it("uses the first source that is set: env text, env file, repository file, then config", async () => {
+    const root = makeTempDir();
+    mkdirSync(join(root, ".checkin"));
+    writeFileSync(join(root, ".checkin", "instructions"), "from repo\r\n");
+    const file = join(root, "extra.txt");
+    writeFileSync(file, "  from file\n");
+    const saved = { version: 1 as const, instructions: "from config" };
+
+    expect(await resolveInstructions(saved, { CHECKIN_INSTRUCTIONS: "  from env\n" }, { cwd: root, repoRoot: root })).toEqual({
+      text: "from env",
+      source: "CHECKIN_INSTRUCTIONS",
+    });
+    expect(await resolveInstructions(saved, { CHECKIN_INSTRUCTIONS_FILE: "extra.txt" }, { cwd: root, repoRoot: root })).toEqual({
+      text: "from file",
+      source: `CHECKIN_INSTRUCTIONS_FILE (${file})`,
+    });
+    expect((await resolveInstructions(saved, {}, { repoRoot: root }))?.text).toBe("from repo");
+    expect(await resolveInstructions(saved, { CHECKIN_INSTRUCTIONS: "   " }, { repoRoot: makeTempDir() })).toEqual({
+      text: "from config",
+      source: "config.json",
+    });
+    expect(await resolveInstructions({ version: 1 }, {}, {})).toBeNull();
+  });
+
+  it("ignores a broken repository file when an environment value is set", async () => {
+    const root = makeTempDir();
+    mkdirSync(join(root, ".checkin", "instructions"), { recursive: true });
+    const resolved = await resolveInstructions({ version: 1 }, { CHECKIN_INSTRUCTIONS: "from env" }, { repoRoot: root });
+    expect(resolved?.text).toBe("from env");
+  });
+
+  it("rejects a missing, empty, binary, or oversized instructions file", async () => {
+    const dir = makeTempDir();
+    const missing = join(dir, "missing.txt");
+    await expect(resolveInstructions({ version: 1 }, { CHECKIN_INSTRUCTIONS_FILE: missing }, { cwd: dir })).rejects.toThrow(/not found/);
+
+    const empty = join(dir, "empty.txt");
+    writeFileSync(empty, "  \n");
+    await expect(loadInstructionsFile(empty, dir)).rejects.toThrow(/empty/);
+
+    const binary = join(dir, "binary.txt");
+    writeFileSync(binary, "ok\0nope");
+    await expect(loadInstructionsFile(binary, dir)).rejects.toThrow(/plain text/);
+
+    const huge = join(dir, "huge.txt");
+    writeFileSync(huge, "x".repeat(MAX_INSTRUCTIONS_CHARS + 1));
+    await expect(loadInstructionsFile(huge, dir)).rejects.toThrow(/limit is 8000/);
+
+    await expect(resolveInstructions({ version: 1 }, { CHECKIN_INSTRUCTIONS: "y".repeat(MAX_INSTRUCTIONS_CHARS + 1) }, {})).rejects.toThrow(/limit is 8000/);
+  });
+
+  it("rejects a repository instructions path that is not a file", async () => {
+    const root = makeTempDir();
+    mkdirSync(join(root, ".checkin", "instructions"), { recursive: true });
+    await expect(resolveInstructions({ version: 1 }, {}, { repoRoot: root })).rejects.toThrow(/not a file/);
   });
 });
 

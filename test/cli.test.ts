@@ -166,6 +166,7 @@ describe("doctor", () => {
     expect(await run(["doctor"], deps)).toBe(0);
     const text = io.text();
     expect(text).toContain("Secret scanning: gitleaks 8.21.2 (from CHECKIN_GITLEAKS_PATH; mode: auto)");
+    expect(text).toContain("Commit instructions: built-in rules only");
     expect(text).toContain("All checks passed");
     expect(text).toContain("Provider OpenAI");
     expect(text).toContain("reachable");

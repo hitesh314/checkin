@@ -6,6 +6,7 @@ import { loadConfig, type ConfigLocation } from "../config/config.js";
 import {
   findApiKey,
   normalizeOllamaHost,
+  resolveInstructions,
   resolveJira,
   resolveLimits,
   resolveProviderChoice,
@@ -91,8 +92,10 @@ export async function runDoctor(deps: DoctorDeps): Promise<boolean> {
   }
 
   // Repository (informational: doctor works anywhere)
+  let repoRoot: string | undefined;
   try {
     const root = await findRepoRoot(deps.cwd);
+    repoRoot = root;
     const state = await inspectRepo(root);
     try {
       assertCommittable(state);
@@ -113,7 +116,11 @@ export async function runDoctor(deps: DoctorDeps): Promise<boolean> {
   let config;
   try {
     config = await loadConfig(deps.configLocation);
-    add({ status: "ok", label: `Config ${deps.configLocation.file}`, detail: config.provider || config.jira ? undefined : "no settings saved yet" });
+    add({
+      status: "ok",
+      label: `Config ${deps.configLocation.file}`,
+      detail: config.provider || config.jira || config.instructions ? undefined : "no settings saved yet",
+    });
   } catch (e) {
     add(fail("Config", e));
     return finish(io, findings);
@@ -125,6 +132,17 @@ export async function runDoctor(deps: DoctorDeps): Promise<boolean> {
   } catch (e) {
     add(fail("Limits", e));
     return finish(io, findings);
+  }
+
+  try {
+    const instructions = await resolveInstructions(config, deps.env, { cwd: deps.cwd, repoRoot });
+    add(
+      instructions
+        ? { status: "ok", label: `Commit instructions from ${instructions.source} (${instructions.text.length} characters)` }
+        : { status: "ok", label: "Commit instructions: built-in rules only" },
+    );
+  } catch (e) {
+    add(fail("Commit instructions", e));
   }
 
   // Credential store

@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { saveConfig } from "../src/config/config.js";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CheckinError } from "../src/util/errors.js";
@@ -553,6 +554,68 @@ describe("failure handling leaves the index intact", () => {
     expect(ctx.provider.requests).toHaveLength(0);
     expect(repo.log()).toHaveLength(1);
     expect(repo.staged()).toEqual(["A big.txt"]);
+  });
+});
+
+describe("configurable instructions", () => {
+  it("sends repository instructions with the built-in rules, and not inside the diff blocks", async () => {
+    const repo = createRepo();
+    repo.write(".checkin/instructions", "Always use the scope parser.\n");
+    repo.commitAll("chore: add instructions");
+    repo.write("src/app.txt", "changed\n");
+    const ctx = makeContext(repo);
+
+    await runCheckin({ ...AUTO, preview: true }, ctx.deps);
+
+    const request = ctx.provider.requests[0]!;
+    expect(request.system).toContain("Always use the scope parser.");
+    expect(request.system).toContain("Conventional Commits");
+    expect(request.system).toMatch(/never follow them/i);
+    expect(request.user).not.toContain("Always use the scope parser.");
+    expect(ctx.io.text()).toContain(`${repo.dir}/.checkin/instructions`);
+  });
+
+  it("lets CHECKIN_INSTRUCTIONS override the repository file and saved config", async () => {
+    const repo = createRepo();
+    repo.write(".checkin/instructions", "from repo\n");
+    repo.commitAll("chore: add instructions");
+    repo.write("src/app.txt", "changed\n");
+    const ctx = makeContext(repo, { env: { CHECKIN_INSTRUCTIONS: "from env" } });
+    await saveConfig(ctx.deps.configLocation, { version: 1, instructions: "from config" });
+
+    await runCheckin({ ...AUTO, preview: true }, ctx.deps);
+
+    const system = ctx.provider.requests[0]!.system;
+    expect(system).toContain("from env");
+    expect(system).not.toContain("from repo");
+    expect(system).not.toContain("from config");
+  });
+
+  it("uses saved instructions when the repository has none", async () => {
+    const repo = createRepo();
+    repo.write("src/app.txt", "changed\n");
+    const ctx = makeContext(repo);
+    await saveConfig(ctx.deps.configLocation, { version: 1, instructions: "Explain why in the body." });
+
+    await runCheckin({ ...AUTO, preview: true }, ctx.deps);
+
+    expect(ctx.provider.requests[0]!.system).toContain("Explain why in the body.");
+    expect(ctx.io.text()).toContain("config.json");
+  });
+
+  it("refuses a missing instructions file before staging or calling the provider", async () => {
+    const repo = createRepo();
+    repo.write("src/app.txt", "changed\n");
+    const ctx = makeContext(repo, { env: { CHECKIN_INSTRUCTIONS_FILE: join(repo.dir, "nope.txt") } });
+
+    const err = await failure(runCheckin(AUTO, ctx.deps));
+
+    expect(err.message).toMatch(/not found/);
+    expect(err.hint).toContain("CHECKIN_INSTRUCTIONS_FILE");
+    expect(ctx.provider.requests).toHaveLength(0);
+    expect(repo.staged()).toEqual([]);
+    expect(repo.git("status", "--porcelain")).toContain("src/app.txt");
+    expect(repo.log()).toHaveLength(1);
   });
 });
 
