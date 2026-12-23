@@ -1,6 +1,6 @@
 {
   "name": "git-checkin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Stage everything, generate a commit message with your own AI key, and commit — in one command.",
   "license": "MIT",
   "author": {
